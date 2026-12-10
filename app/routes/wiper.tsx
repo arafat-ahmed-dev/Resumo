@@ -1,53 +1,105 @@
 "use client"
 
-import {Fragment, useEffect, useState} from "react"
-import FileStatsHeader from "~/components/wiper/File-stats-header"
-import FileManager from "~/components/wiper/File-Manager"
-import {usePuterStore} from "~/lib/puter";
-import DangerZone from "~/components/wiper/Danger-zone";
+import {useCallback, useEffect, useState} from "react";
 import {useNavigate} from "react-router";
+import {
+    AlertTriangle,
+    CheckCircle2,
+    Download,
+    FileText,
+    Loader2,
+    ShieldAlert,
+    Trash2,
+    X,
+} from "lucide-react";
+import Navbar from "~/components/Navbar";
+import FileStatsHeader from "~/components/wiper/File-stats-header";
+import FileManager from "~/components/wiper/File-Manager";
+import ResumeManager from "~/components/wiper/Resume-Manager";
+import DangerZone from "~/components/wiper/Danger-zone";
+import {usePuterStore} from "~/lib/puter";
+import {parseFeedbackPayload} from "~/lib/utils";
+
+export function meta() {
+    return [
+        {title: "Resumo | Admin Panel"},
+        {name: "description", content: "Manage cloud storage, uploaded resumes, and workspace data."},
+    ];
+}
+
+const IMAGE_TYPES = ["image", "jpg", "jpeg", "png", "gif", "svg", "webp"];
 
 const WipeApp = () => {
-    const {auth, isLoading, error, clearError, fs, ai, kv} = usePuterStore()
+    const {auth, isLoading, error, clearError, fs, kv} = usePuterStore();
+    const navigate = useNavigate();
+
     const [files, setFiles] = useState<FSItem[]>([]);
-    const [errors, setErrors] = useState("")
-    const navigate = useNavigate()
-    const [isDeleting, setIsDeleting] = useState(false)
-    const [selectedFiles, setSelectedFiles] = useState<Set<string>>(new Set())
-    const [searchTerm, setSearchTerm] = useState("")
-    const [selectedCategory, setSelectedCategory] = useState<string>("all")
-    const [viewMode, setViewMode] = useState<"list" | "grid">("list")
-    const [previewFile, setPreviewFile] = useState<FSItem | null>(null)
+    const [resumes, setResumes] = useState<Resume[]>([]);
+    const [authError, setAuthError] = useState("");
+    const [isRefreshing, setIsRefreshing] = useState(false);
+    const [isDeleting, setIsDeleting] = useState(false);
+    const [isWiping, setIsWiping] = useState(false);
+
+    const [selectedFiles, setSelectedFiles] = useState<Set<string>>(new Set());
+    const [searchTerm, setSearchTerm] = useState("");
+    const [selectedCategory, setSelectedCategory] = useState<string>("all");
+    const [viewMode, setViewMode] = useState<"list" | "grid">("list");
+
+    const [previewFile, setPreviewFile] = useState<FSItem | null>(null);
+    const [previewImageUrl, setPreviewImageUrl] = useState<string | null>(null);
+    const [isPreviewLoading, setIsPreviewLoading] = useState(false);
+
     const [deleteConfirmation, setDeleteConfirmation] = useState<
-        { type: "single"; file: FSItem } | { type: "bulk"; files: FSItem[] } | null
-    >(null)
-    const [isWiping, setIsWiping] = useState(false)
+        | {type: "single"; file: FSItem}
+        | {type: "bulk"; files: FSItem[]}
+        | {type: "single-resume"; resume: Resume}
+        | {type: "bulk-resumes"; resumes: Resume[]}
+        | null
+    >(null);
 
+    const [statusBanner, setStatusBanner] = useState<{
+        type: "success" | "error";
+        message: string;
+    } | null>(null);
 
-    // Protected this Page.......//
+    const showStatus = useCallback((type: "success" | "error", message: string) => {
+        setStatusBanner({type, message});
+    }, []);
+
+    useEffect(() => {
+        if (!statusBanner) return;
+        const timer = setTimeout(() => setStatusBanner(null), 4500);
+        return () => clearTimeout(timer);
+    }, [statusBanner]);
+
     useEffect(() => {
         if (!isLoading) {
             if (!auth.isAuthenticated) {
-                navigate("/auth?next=/wipe");
+                navigate("/auth?next=/admin");
             } else if (auth.user?.username !== import.meta.env.VITE_AUTHER) {
-                setErrors("Unauthorized User Detect.");
+                setAuthError("Unauthorized user detected. Administrator access is required.");
+            } else {
+                setAuthError("");
             }
         }
-    }, [isLoading]);
+    }, [isLoading, auth.isAuthenticated, auth.user?.username, navigate]);
 
-    function getFileType(fileName: string): string {
-        // Get the last part after the dot
+    const getFileType = (fileName: string): string => {
         const parts = fileName.split(".");
-        if (parts.length < 2) return "unknown"; // No extension
-        return parts.pop()!.toLowerCase(); // Return extension in lowercase
-    }
+        if (parts.length < 2) return "unknown";
+        return parts.pop()!.toLowerCase();
+    };
 
-    const loadFiles = async () => {
-        const files = (await fs.readDir("./")) as FSItem[];
-        console.log(files);
-        const allFiles: FSItem[] = [];
-        allFiles.push(
-            ...files.map((file, index) => ({
+    const loadFiles = useCallback(async () => {
+        setIsRefreshing(true);
+        try {
+            const [rawFilesResult, rawKvResult] = await Promise.all([
+                fs.readDir("./"),
+                kv.list("resume:*", true) as Promise<KVItem[] | undefined>,
+            ]);
+
+            const rawFiles = rawFilesResult || [];
+            const mapped: FSItem[] = rawFiles.map((file, index) => ({
                 id: String(index + 1),
                 uid: file.id || `file_${index + 1}`,
                 name: file.name,
@@ -64,22 +116,61 @@ const WipeApp = () => {
                 shared: file.shared ?? false,
                 version: file.version || 1,
                 permissions: file.permissions || ["read", "write"],
-            }))
-        );
-        console.log(allFiles);
-        setFiles(allFiles);
-    };
+            }));
+            setFiles(mapped);
+
+            const parsedResumes: Resume[] = (rawKvResult || [])
+                .map((item): Resume | null => {
+                    try {
+                        const parsed = JSON.parse(item.value) as Resume;
+                        const normalizedFeedback = parseFeedbackPayload(parsed.feedback);
+                        return {
+                            ...parsed,
+                            kvKey: item.key,
+                            feedback: normalizedFeedback ?? {
+                                overallScore: 0,
+                                ATS: {score: 0, tips: []},
+                                toneAndStyle: {score: 0, tips: []},
+                                content: {score: 0, tips: []},
+                                structure: {score: 0, tips: []},
+                                skills: {score: 0, tips: []},
+                            },
+                        };
+                    } catch {
+                        return null;
+                    }
+                })
+                .filter((item): item is Resume => item !== null);
+            setResumes(parsedResumes);
+        } catch (err) {
+            console.error("Failed to load admin data:", err);
+            showStatus("error", "Failed to load cloud files. Please try refreshing.");
+        } finally {
+            setIsRefreshing(false);
+        }
+    }, [fs, kv, showStatus]);
+
     useEffect(() => {
-        loadFiles().then(loadFiles);
-    }, []);
+        if (!isLoading && auth.isAuthenticated && auth.user?.username === import.meta.env.VITE_AUTHER) {
+            loadFiles();
+        }
+    }, [isLoading, auth.isAuthenticated, auth.user?.username, loadFiles]);
+
+    useEffect(() => {
+        return () => {
+            if (previewImageUrl) {
+                URL.revokeObjectURL(previewImageUrl);
+            }
+        };
+    }, [previewImageUrl]);
 
     const formatFileSize = (bytes: number): string => {
-        if (bytes === 0) return "0 Bytes"
-        const k = 1024
-        const sizes = ["Bytes", "KB", "MB", "GB"]
-        const i = Math.floor(Math.log(bytes) / Math.log(k))
-        return Number.parseFloat((bytes / Math.pow(k, i)).toFixed(2)) + " " + sizes[i]
-    }
+        if (!bytes || bytes <= 0) return "0 Bytes";
+        const k = 1024;
+        const sizes = ["Bytes", "KB", "MB", "GB"];
+        const i = Math.min(Math.floor(Math.log(bytes) / Math.log(k)), sizes.length - 1);
+        return `${Number.parseFloat((bytes / Math.pow(k, i)).toFixed(2))} ${sizes[i]}`;
+    };
 
     const formatDate = (timestamp: number): string => {
         return new Date(timestamp).toLocaleDateString("en-US", {
@@ -88,149 +179,270 @@ const WipeApp = () => {
             day: "numeric",
             hour: "2-digit",
             minute: "2-digit",
-        })
-    }
+        });
+    };
 
-    const handlePreview = (file: FSItem) => {
-        setPreviewFile(file)
-    }
+    const closePreview = () => {
+        if (previewImageUrl) {
+            URL.revokeObjectURL(previewImageUrl);
+            setPreviewImageUrl(null);
+        }
+        setPreviewFile(null);
+        setIsPreviewLoading(false);
+    };
+
+    const handlePreview = async (file: FSItem) => {
+        if (previewImageUrl) {
+            URL.revokeObjectURL(previewImageUrl);
+            setPreviewImageUrl(null);
+        }
+        setPreviewFile(file);
+
+        if (!file.is_dir && IMAGE_TYPES.includes(file.fileType || "")) {
+            setIsPreviewLoading(true);
+            try {
+                const blob = await fs.read(file.path);
+                if (blob) {
+                    setPreviewImageUrl(URL.createObjectURL(blob));
+                }
+            } catch (err) {
+                console.error("Preview load failed:", err);
+            } finally {
+                setIsPreviewLoading(false);
+            }
+        }
+    };
 
     const handleDownload = async (file: FSItem) => {
+        if (file.is_dir) return;
         try {
-            // Mock download functionality
-            console.log(`Downloading ${file.name}...`)
-            // In real implementation: await fs.download(file.path)
-        } catch (error) {
-            console.error("Download failed:", error)
+            const blob = await fs.read(file.path);
+            if (!blob) {
+                showStatus("error", `Could not read "${file.name}" for download.`);
+                return;
+            }
+            const url = URL.createObjectURL(blob);
+            const anchor = document.createElement("a");
+            anchor.href = url;
+            anchor.download = file.name;
+            document.body.appendChild(anchor);
+            anchor.click();
+            anchor.remove();
+            URL.revokeObjectURL(url);
+            showStatus("success", `Downloaded "${file.name}".`);
+        } catch (err) {
+            console.error("Download failed:", err);
+            showStatus("error", `Failed to download "${file.name}".`);
         }
-    }
+    };
 
     const handleDelete = (file: FSItem) => {
-        setDeleteConfirmation({type: "single", file})
-    }
+        setDeleteConfirmation({type: "single", file});
+    };
 
     const handleBulkDelete = () => {
-        const filesToDelete = files.filter((file) => selectedFiles.has(file.id))
-        setDeleteConfirmation({type: "bulk", files: filesToDelete})
-    }
+        const filesToDelete = files.filter((file) => selectedFiles.has(file.id));
+        if (filesToDelete.length > 0) {
+            setDeleteConfirmation({type: "bulk", files: filesToDelete});
+        }
+    };
+
+    const handleDeleteResume = (resume: Resume) => {
+        setDeleteConfirmation({type: "single-resume", resume});
+    };
+
+    const handleBulkDeleteResumes = (targets: Resume[]) => {
+        if (targets.length > 0) {
+            setDeleteConfirmation({type: "bulk-resumes", resumes: targets});
+        }
+    };
 
     const confirmDelete = async () => {
-        if (!deleteConfirmation) return
+        if (!deleteConfirmation) return;
 
-        setIsDeleting(true)
+        setIsDeleting(true);
         try {
             if (deleteConfirmation.type === "single") {
-                // Mock delete functionality
-                console.log(`Deleting ${deleteConfirmation.file.name}...`)
-                setFiles((prev) => prev.filter((f) => f.id !== deleteConfirmation.file.id))
+                const target = deleteConfirmation.file;
+                await fs.delete(target.path);
+                setFiles((prev) => prev.filter((f) => f.id !== target.id));
+                setSelectedFiles((prev) => {
+                    const next = new Set(prev);
+                    next.delete(target.id);
+                    return next;
+                });
+                showStatus("success", `Deleted "${target.name}".`);
+            } else if (deleteConfirmation.type === "bulk") {
+                const targets = deleteConfirmation.files;
+                for (const file of targets) {
+                    await fs.delete(file.path);
+                }
+                const idsToDelete = new Set(targets.map((f) => f.id));
+                setFiles((prev) => prev.filter((f) => !idsToDelete.has(f.id)));
+                setSelectedFiles(new Set());
+                showStatus("success", `Deleted ${targets.length} selected items.`);
+            } else if (deleteConfirmation.type === "single-resume") {
+                const target = deleteConfirmation.resume;
+                const key = target.kvKey || `resume:${target.id}`;
+                await kv.delete(key);
+                await Promise.allSettled([
+                    target.resumePath ? fs.delete(target.resumePath) : Promise.resolve(),
+                    target.imagePath ? fs.delete(target.imagePath) : Promise.resolve(),
+                ]);
+                setResumes((prev) => prev.filter((r) => (r.kvKey || r.id) !== key));
+                const deletedPaths = new Set([target.resumePath, target.imagePath].filter(Boolean));
+                if (deletedPaths.size > 0) {
+                    setFiles((prev) => prev.filter((f) => !deletedPaths.has(f.path)));
+                }
+                showStatus("success", `Deleted resume card "${target.companyName || target.jobTitle || target.id}".`);
             } else {
-                // Mock bulk delete functionality
-                console.log(`Deleting ${deleteConfirmation.files.length} files...`)
-                const idsToDelete = new Set(deleteConfirmation.files.map((f) => f.id))
-                setFiles((prev) => prev.filter((f) => !idsToDelete.has(f.id)))
-                setSelectedFiles(new Set())
+                const targets = deleteConfirmation.resumes;
+                const deletedKeys = new Set<string>();
+                const deletedPaths = new Set<string>();
+                for (const target of targets) {
+                    const key = target.kvKey || `resume:${target.id}`;
+                    await kv.delete(key);
+                    deletedKeys.add(key);
+                    if (target.resumePath) deletedPaths.add(target.resumePath);
+                    if (target.imagePath) deletedPaths.add(target.imagePath);
+                    await Promise.allSettled([
+                        target.resumePath ? fs.delete(target.resumePath) : Promise.resolve(),
+                        target.imagePath ? fs.delete(target.imagePath) : Promise.resolve(),
+                    ]);
+                }
+                setResumes((prev) => prev.filter((r) => !deletedKeys.has(r.kvKey || r.id)));
+                if (deletedPaths.size > 0) {
+                    setFiles((prev) => prev.filter((f) => !deletedPaths.has(f.path)));
+                }
+                showStatus("success", `Deleted ${targets.length} resume review cards.`);
             }
-        } catch (error) {
-            console.error("Delete failed:", error)
+        } catch (err) {
+            console.error("Delete failed:", err);
+            showStatus("error", "Failed to delete one or more items. Please try again.");
         } finally {
-            setIsDeleting(false)
-            setDeleteConfirmation(null)
+            setIsDeleting(false);
+            setDeleteConfirmation(null);
         }
-    }
+    };
 
     const handleWipeAll = async () => {
-        setIsWiping(true)
+        setIsWiping(true);
         try {
-            // Mock wipe functionality
-            console.log("Wiping all data...")
             for (const file of files) {
                 await fs.delete(file.path);
             }
             await kv.flush();
-            setFiles([])
-            setSelectedFiles(new Set())
-        } catch (error) {
-            console.error("Wipe failed:", error)
+            setFiles([]);
+            setResumes([]);
+            setSelectedFiles(new Set());
+            showStatus("success", "All cloud files and key-value records have been wiped.");
+        } catch (err) {
+            console.error("Wipe failed:", err);
+            showStatus("error", "Workspace wipe encountered an error. Please refresh and verify.");
         } finally {
-            setIsWiping(false)
+            setIsWiping(false);
         }
-    }
+    };
 
     if (isLoading) {
         return (
-            <div
-                className="min-h-screen bg-gradient-to-br from-slate-900 via-slate-800 to-slate-900 flex items-center justify-center">
-                <div className="text-center">
-                    <div
-                        className="w-12 h-12 border-4 border-blue-500 border-t-transparent rounded-full animate-spin mx-auto mb-4"></div>
-                    <p className="text-slate-300 text-lg">Loading your files...</p>
+            <main className="bg-[url('/images/bg-main.svg')] bg-cover min-h-screen flex flex-col">
+                <Navbar/>
+                <div className="flex-1 flex items-center justify-center p-4">
+                    <div className="bg-white/95 backdrop-blur-md border border-indigo-100 rounded-2xl shadow-sm p-8 text-center max-w-sm w-full">
+                        <Loader2 className="w-10 h-10 text-indigo-600 animate-spin mx-auto mb-4"/>
+                        <p className="text-gray-900 font-semibold text-lg">Loading Admin Console</p>
+                        <p className="text-dark-200 text-sm mt-1">Connecting to your Puter cloud workspace...</p>
+                    </div>
                 </div>
-            </div>
-        )
+            </main>
+        );
     }
 
-    if (error) {
+    if (error || authError) {
+        const displayMessage = error || authError;
         return (
-            <div
-                className="min-h-screen bg-gradient-to-br from-slate-900 via-slate-800 to-slate-900 flex items-center justify-center p-4">
-                <div
-                    className="bg-slate-800 border border-red-700 rounded-2xl shadow-2xl p-6 max-w-md w-full text-center">
-                    <div className="w-16 h-16 bg-red-600 rounded-full flex items-center justify-center mx-auto mb-4">
-                        <svg className="w-8 h-8 text-white" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-                            <path
-                                strokeLinecap="round"
-                                strokeLinejoin="round"
-                                strokeWidth={2}
-                                d="M12 9v2m0 4h.01m-6.938 4h13.856c1.54 0 2.502-1.667 1.732-2.5L13.732 4c-.77-.833-1.732-.833-2.464 0L4.35 16.5c-.77.833.192 2.5 1.732 2.5z"
-                            />
-                        </svg>
+            <main className="bg-[url('/images/bg-main.svg')] bg-cover min-h-screen flex flex-col">
+                <Navbar/>
+                <div className="flex-1 flex items-center justify-center p-4">
+                    <div className="bg-white/95 backdrop-blur-md border border-rose-200 rounded-2xl shadow-sm p-7 max-w-md w-full text-center">
+                        <div className="w-14 h-14 bg-rose-50 text-rose-600 rounded-2xl flex items-center justify-center mx-auto mb-4">
+                            <ShieldAlert className="w-7 h-7"/>
+                        </div>
+                        <h2 className="text-xl font-bold text-gray-900 mb-2">
+                            {error ? "Connection Error" : "Access Restricted"}
+                        </h2>
+                        <p className="text-dark-200 text-sm mb-6">{displayMessage}</p>
+                        <div className="flex flex-col sm:flex-row gap-2.5 justify-center">
+                            {error && (
+                                <button
+                                    type="button"
+                                    onClick={clearError}
+                                    className="px-5 py-2.5 rounded-full primary-gradient text-white text-sm font-semibold cursor-pointer"
+                                >
+                                    Try Again
+                                </button>
+                            )}
+                            <button
+                                type="button"
+                                onClick={() => navigate("/")}
+                                className="px-5 py-2.5 rounded-full border border-gray-200 bg-white hover:bg-gray-50 text-gray-700 text-sm font-semibold cursor-pointer"
+                            >
+                                Back to Dashboard
+                            </button>
+                        </div>
                     </div>
-                    <h2 className="text-xl font-bold text-red-300 mb-2">Connection Error</h2>
-                    <p className="text-red-400 mb-4">{error}</p>
-                    <button
-                        onClick={clearError}
-                        className="bg-red-600 hover:bg-red-700 text-white px-6 py-2 rounded-lg font-medium transition-colors"
-                    >
-                        Try Again
-                    </button>
                 </div>
-            </div>
-        )
-    }
-    if (errors) {
-        return (
-            <div
-                className="min-h-screen bg-gradient-to-br from-slate-900 via-slate-800 to-slate-900 flex items-center justify-center p-4">
-                <div
-                    className="bg-slate-800 border border-red-700 rounded-2xl shadow-2xl p-6 max-w-md w-full text-center">
-                    <div className="w-16 h-16 bg-red-600 rounded-full flex items-center justify-center mx-auto mb-4">
-                        <svg className="w-8 h-8 text-white" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-                            <path
-                                strokeLinecap="round"
-                                strokeLinejoin="round"
-                                strokeWidth={2}
-                                d="M12 9v2m0 4h.01m-6.938 4h13.856c1.54 0 2.502-1.667 1.732-2.5L13.732 4c-.77-.833-1.732-.833-2.464 0L4.35 16.5c-.77.833.192 2.5 1.732 2.5z"
-                            />
-                        </svg>
-                    </div>
-                    <h2 className="text-xl font-bold text-red-300 mb-2">Connection Error</h2>
-                    <p className="text-red-400 mb-4">{errors}</p>
-                    <button
-                        onClick={() => navigate("/")}
-                        className="bg-red-600 hover:bg-red-700 text-white px-6 py-2 rounded-lg font-medium transition-colors"
-                    >
-                        Go Back :
-                        <Fragment></Fragment>)
-                    </button>
-                </div>
-            </div>
-        )
+            </main>
+        );
     }
 
     return (
-        <div className="min-h-screen bg-gradient-to-br from-slate-900 via-slate-800 to-slate-900">
-            <div className="container mx-auto px-4 py-6 sm:py-8 max-w-7xl">
-                <FileStatsHeader user={auth.user} files={files} formatFileSize={formatFileSize}/>
+        <main className="bg-[url('/images/bg-main.svg')] bg-cover min-h-screen pb-12">
+            <Navbar/>
+
+            <div className="container mx-auto px-4 pt-6 sm:pt-8 max-w-7xl">
+                {statusBanner && (
+                    <div
+                        className={`mb-5 flex items-center justify-between gap-3 rounded-2xl border px-4 py-3 text-sm font-medium shadow-xs ${
+                            statusBanner.type === "success"
+                                ? "bg-badge-green border-emerald-200 text-badge-green-text"
+                                : "bg-badge-red border-rose-200 text-badge-red-text"
+                        }`}
+                    >
+                        <div className="flex items-center gap-2.5">
+                            {statusBanner.type === "success" ? (
+                                <CheckCircle2 className="w-4 h-4 flex-shrink-0"/>
+                            ) : (
+                                <AlertTriangle className="w-4 h-4 flex-shrink-0"/>
+                            )}
+                            <span>{statusBanner.message}</span>
+                        </div>
+                        <button
+                            type="button"
+                            onClick={() => setStatusBanner(null)}
+                            className="p-1 rounded-lg hover:bg-black/5 cursor-pointer"
+                            aria-label="Dismiss notification"
+                        >
+                            <X className="w-4 h-4"/>
+                        </button>
+                    </div>
+                )}
+
+                <FileStatsHeader
+                    user={auth.user}
+                    files={files}
+                    formatFileSize={formatFileSize}
+                    onRefresh={loadFiles}
+                    isRefreshing={isRefreshing}
+                />
+
+                <ResumeManager
+                    resumes={resumes}
+                    onDeleteResume={handleDeleteResume}
+                    onBulkDeleteResumes={handleBulkDeleteResumes}
+                    isDeleting={isDeleting}
+                />
 
                 <FileManager
                     files={files}
@@ -251,162 +463,202 @@ const WipeApp = () => {
                     isDeleting={isDeleting}
                 />
 
-                <DangerZone files={files} formatFileSize={formatFileSize} onWipeAll={handleWipeAll}
-                            isWiping={isWiping}/>
+                <DangerZone
+                    files={files}
+                    formatFileSize={formatFileSize}
+                    onWipeAll={handleWipeAll}
+                    isWiping={isWiping}
+                />
 
-                {/* File Preview Modal - Enhanced mobile layout */}
+                {/* File Preview Modal */}
                 {previewFile && (
-                    <div
-                        className="fixed inset-0 bg-black/50 backdrop-blur-sm flex items-center justify-center p-4 z-50">
-                        <div
-                            className="bg-slate-800 border border-slate-700 rounded-2xl shadow-2xl p-4 sm:p-6 w-full max-w-2xl max-h-[90vh] overflow-auto">
-                            <div className="flex items-center justify-between mb-4">
-                                <h3 className="text-lg sm:text-xl font-bold text-slate-100 truncate">{previewFile.name}</h3>
+                    <div className="fixed inset-0 bg-slate-900/35 backdrop-blur-xs flex items-center justify-center p-4 z-50">
+                        <div className="bg-white border border-indigo-100 rounded-2xl shadow-2xl p-5 sm:p-6 w-full max-w-2xl max-h-[90vh] overflow-auto">
+                            <div className="flex items-center justify-between gap-3 mb-4">
+                                <div className="flex items-center gap-2.5 min-w-0">
+                                    <div className="w-9 h-9 rounded-xl bg-indigo-50 text-indigo-600 flex items-center justify-center flex-shrink-0">
+                                        <FileText className="w-4 h-4"/>
+                                    </div>
+                                    <h3 className="text-lg sm:text-xl font-bold text-gray-900 truncate">
+                                        {previewFile.name}
+                                    </h3>
+                                </div>
                                 <button
-                                    onClick={() => setPreviewFile(null)}
-                                    className="p-2 hover:bg-slate-700 rounded-lg transition-colors flex-shrink-0"
+                                    type="button"
+                                    onClick={closePreview}
+                                    className="p-2 hover:bg-gray-100 text-gray-500 rounded-xl transition-colors flex-shrink-0 cursor-pointer"
+                                    aria-label="Close preview"
                                 >
-                                    <svg className="w-5 h-5 text-slate-400" fill="none" stroke="currentColor"
-                                         viewBox="0 0 24 24">
-                                        <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2}
-                                              d="M6 18L18 6M6 6l12 12"/>
-                                    </svg>
+                                    <X className="w-5 h-5"/>
                                 </button>
                             </div>
 
-                            <div className="bg-slate-700 rounded-lg p-4 mb-4">
+                            {isPreviewLoading && (
+                                <div className="flex items-center justify-center py-8 bg-slate-50 rounded-xl mb-4">
+                                    <Loader2 className="w-6 h-6 text-indigo-600 animate-spin"/>
+                                </div>
+                            )}
+
+                            {previewImageUrl && !isPreviewLoading && (
+                                <div className="bg-slate-50 border border-gray-200 rounded-xl p-3 mb-4 flex justify-center">
+                                    <img
+                                        src={previewImageUrl}
+                                        alt={previewFile.name}
+                                        className="max-h-64 rounded-lg object-contain"
+                                    />
+                                </div>
+                            )}
+
+                            <div className="bg-slate-50/80 border border-gray-200/80 rounded-xl p-4 mb-5">
                                 <div className="grid grid-cols-1 sm:grid-cols-2 gap-4 text-sm">
                                     <div>
-                                        <span className="text-slate-400">Path:</span>
-                                        <p className="text-slate-200 break-all">{previewFile.path}</p>
-                                    </div>
-                                    {previewFile.size && (
-                                        <div>
-                                            <span className="text-slate-400">Size:</span>
-                                            <p className="text-slate-200">{formatFileSize(previewFile.size)}</p>
-                                        </div>
-                                    )}
-                                    <div>
-                                        <span className="text-slate-400">Modified:</span>
-                                        <p className="text-slate-200">{formatDate(previewFile.modified)}</p>
+                                        <span className="text-xs font-medium text-dark-200 uppercase tracking-wide">Path</span>
+                                        <p className="text-gray-900 font-medium break-all mt-0.5">{previewFile.path}</p>
                                     </div>
                                     <div>
-                                        <span className="text-slate-400">Type:</span>
-                                        <p className="text-slate-200">
-                                            {previewFile.is_dir ? "Directory" : previewFile.fileType || "File"}
+                                        <span className="text-xs font-medium text-dark-200 uppercase tracking-wide">Size</span>
+                                        <p className="text-gray-900 font-medium mt-0.5">
+                                            {previewFile.is_dir ? "Folder" : formatFileSize(previewFile.size || 0)}
+                                        </p>
+                                    </div>
+                                    <div>
+                                        <span className="text-xs font-medium text-dark-200 uppercase tracking-wide">Modified</span>
+                                        <p className="text-gray-900 font-medium mt-0.5">{formatDate(previewFile.modified)}</p>
+                                    </div>
+                                    <div>
+                                        <span className="text-xs font-medium text-dark-200 uppercase tracking-wide">Type</span>
+                                        <p className="text-gray-900 font-medium mt-0.5">
+                                            {previewFile.is_dir ? "Directory" : previewFile.fileType?.toUpperCase() || "File"}
                                         </p>
                                     </div>
                                 </div>
                             </div>
 
-                            <div className="flex flex-col sm:flex-row gap-2">
+                            <div className="flex flex-col-reverse sm:flex-row gap-2.5">
                                 <button
-                                    onClick={() => handleDownload(previewFile)}
-                                    className="flex-1 bg-blue-600 hover:bg-blue-700 text-white px-4 py-2 rounded-lg transition-colors flex items-center justify-center gap-2 text-sm sm:text-base"
-                                >
-                                    <svg className="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-                                        <path
-                                            strokeLinecap="round"
-                                            strokeLinejoin="round"
-                                            strokeWidth={2}
-                                            d="M12 10v6m0 0l-3-3m3 3l3-3m2 8H7a2 2 0 01-2-2V5a2 2 0 012-2h5.586a1 1 0 01.707.293l5.414 5.414a1 1 0 01.293.707V19a2 2 0 01-2 2z"
-                                        />
-                                    </svg>
-                                    Download
-                                </button>
-                                <button
-                                    onClick={() => setPreviewFile(null)}
-                                    className="flex-1 bg-slate-700 hover:bg-slate-600 text-slate-300 px-4 py-2 rounded-lg transition-colors text-sm sm:text-base"
+                                    type="button"
+                                    onClick={closePreview}
+                                    className="flex-1 px-4 py-2.5 bg-gray-100 hover:bg-gray-200 text-gray-700 rounded-xl transition-colors text-sm font-semibold cursor-pointer"
                                 >
                                     Close
                                 </button>
+                                {!previewFile.is_dir && (
+                                    <button
+                                        type="button"
+                                        onClick={() => handleDownload(previewFile)}
+                                        className="flex-1 primary-gradient hover:opacity-95 text-white px-4 py-2.5 rounded-xl transition-opacity flex items-center justify-center gap-2 text-sm font-semibold cursor-pointer"
+                                    >
+                                        <Download className="w-4 h-4"/>
+                                        Download File
+                                    </button>
+                                )}
                             </div>
                         </div>
                     </div>
                 )}
 
-                {/* Delete Confirmation Modal - Enhanced mobile layout */}
+                {/* Delete Confirmation Modal */}
                 {deleteConfirmation && (
-                    <div
-                        className="fixed inset-0 bg-black/50 backdrop-blur-sm flex items-center justify-center p-4 z-50">
-                        <div
-                            className="bg-slate-800 border border-slate-700 rounded-2xl shadow-2xl p-4 sm:p-6 w-full max-w-md">
+                    <div className="fixed inset-0 bg-slate-900/35 backdrop-blur-xs flex items-center justify-center p-4 z-50">
+                        <div className="bg-white border border-rose-100 rounded-2xl shadow-2xl p-5 sm:p-6 w-full max-w-md">
                             <div className="flex items-center gap-3 mb-4">
-                                <div
-                                    className="w-10 h-10 sm:w-12 sm:h-12 bg-red-600 rounded-full flex items-center justify-center flex-shrink-0">
-                                    <svg
-                                        className="w-5 h-5 sm:w-6 sm:h-6 text-white"
-                                        fill="none"
-                                        stroke="currentColor"
-                                        viewBox="0 0 24 24"
-                                    >
-                                        <path
-                                            strokeLinecap="round"
-                                            strokeLinejoin="round"
-                                            strokeWidth={2}
-                                            d="M19 7l-.867 12.142A2 2 0 0116.138 21H7.862a2 2 0 01-1.995-1.858L5 7m5 4v6m4-6v6m1-10V4a1 1 0 00-1-1h-4a1 1 0 00-1 1v3M4 7h16"
-                                        />
-                                    </svg>
+                                <div className="w-11 h-11 bg-rose-100 text-rose-600 rounded-2xl flex items-center justify-center flex-shrink-0">
+                                    <Trash2 className="w-5 h-5"/>
                                 </div>
                                 <div>
-                                    <h3 className="text-lg sm:text-xl font-bold text-red-300">Confirm Deletion</h3>
-                                    <p className="text-red-400 text-sm">This action cannot be undone</p>
+                                    <h3 className="text-lg font-bold text-gray-900">Confirm Deletion</h3>
+                                    <p className="text-rose-600 text-sm">This action cannot be undone</p>
                                 </div>
                             </div>
 
-                            <div className="bg-red-900/30 border border-red-800 rounded-lg p-3 sm:p-4 mb-4">
+                            <div className="bg-rose-50/80 border border-rose-200 rounded-xl p-4 mb-5">
                                 {deleteConfirmation.type === "single" ? (
                                     <div>
-                                        <p className="text-red-300 text-sm sm:text-base mb-2">You are about to
-                                            delete:</p>
-                                        <p className="text-red-400 font-medium text-sm sm:text-base">{deleteConfirmation.file.name}</p>
-                                        {deleteConfirmation.file.size && (
-                                            <p className="text-red-400 text-xs sm:text-sm">
-                                                Size: {formatFileSize(deleteConfirmation.file.size)}
+                                        <p className="text-rose-900 text-sm mb-1">You are about to permanently delete:</p>
+                                        <p className="text-rose-700 font-semibold text-sm break-all">
+                                            {deleteConfirmation.file.name}
+                                        </p>
+                                        {!deleteConfirmation.file.is_dir && (
+                                            <p className="text-rose-600 text-xs mt-1">
+                                                Size: {formatFileSize(deleteConfirmation.file.size || 0)}
                                             </p>
                                         )}
                                     </div>
-                                ) : (
+                                ) : deleteConfirmation.type === "bulk" ? (
                                     <div>
-                                        <p className="text-red-300 text-sm sm:text-base mb-2">
-                                            You are about to delete {deleteConfirmation.files.length} files:
+                                        <p className="text-rose-900 text-sm font-medium mb-2">
+                                            You are about to delete {deleteConfirmation.files.length} items:
                                         </p>
-                                        <div className="max-h-32 overflow-y-auto">
+                                        <div className="max-h-32 overflow-y-auto space-y-1">
                                             {deleteConfirmation.files.map((file) => (
-                                                <p key={file.id} className="text-red-400 text-xs sm:text-sm truncate">
+                                                <p key={file.id} className="text-rose-700 text-xs truncate">
                                                     • {file.name}
                                                 </p>
                                             ))}
                                         </div>
-                                        <p className="text-red-400 text-xs sm:text-sm mt-2">
-                                            Total
-                                            size: {formatFileSize(deleteConfirmation.files.reduce((sum, f) => sum + (f.size || 0), 0))}
+                                        <p className="text-rose-600 text-xs font-medium mt-2">
+                                            Total size:{" "}
+                                            {formatFileSize(
+                                                deleteConfirmation.files.reduce((sum, f) => sum + (f.size || 0), 0)
+                                            )}
                                         </p>
+                                    </div>
+                                ) : deleteConfirmation.type === "single-resume" ? (
+                                    <div>
+                                        <p className="text-rose-900 text-sm mb-1">
+                                            You are about to permanently delete this resume review card and its files:
+                                        </p>
+                                        <p className="text-rose-700 font-semibold text-sm break-all">
+                                            {deleteConfirmation.resume.companyName || "Untitled Company"} —{" "}
+                                            {deleteConfirmation.resume.jobTitle || "Resume Review"}
+                                        </p>
+                                    </div>
+                                ) : (
+                                    <div>
+                                        <p className="text-rose-900 text-sm font-medium mb-2">
+                                            You are about to delete {deleteConfirmation.resumes.length} resume review cards and their files:
+                                        </p>
+                                        <div className="max-h-32 overflow-y-auto space-y-1">
+                                            {deleteConfirmation.resumes.map((resume) => (
+                                                <p key={resume.kvKey || resume.id} className="text-rose-700 text-xs truncate">
+                                                    • {resume.companyName || "Untitled Company"} — {resume.jobTitle || "Resume Review"}
+                                                </p>
+                                            ))}
+                                        </div>
                                     </div>
                                 )}
                             </div>
 
-                            <div className="flex flex-col sm:flex-row gap-2 sm:gap-3">
+                            <div className="flex flex-col-reverse sm:flex-row gap-2.5">
                                 <button
+                                    type="button"
                                     onClick={() => setDeleteConfirmation(null)}
-                                    className="flex-1 px-4 py-2 bg-slate-700 hover:bg-slate-600 text-slate-300 rounded-lg transition-colors text-sm sm:text-base"
+                                    className="flex-1 px-4 py-2.5 bg-gray-100 hover:bg-gray-200 text-gray-700 rounded-xl transition-colors text-sm font-semibold cursor-pointer"
                                 >
                                     Cancel
                                 </button>
                                 <button
+                                    type="button"
                                     onClick={confirmDelete}
                                     disabled={isDeleting}
-                                    className="flex-1 px-4 py-2 bg-red-600 hover:bg-red-700 disabled:bg-red-500 text-white rounded-lg transition-colors font-medium text-sm sm:text-base"
+                                    className="flex-1 px-4 py-2.5 bg-rose-600 hover:bg-rose-700 disabled:bg-rose-300 text-white rounded-xl transition-colors font-semibold text-sm flex items-center justify-center gap-2 cursor-pointer"
                                 >
-                                    {isDeleting ? "Deleting..." : "Delete"}
+                                    {isDeleting ? (
+                                        <>
+                                            <Loader2 className="w-4 h-4 animate-spin"/>
+                                            Deleting...
+                                        </>
+                                    ) : (
+                                        "Delete"
+                                    )}
                                 </button>
                             </div>
                         </div>
                     </div>
                 )}
             </div>
-        </div>
-    )
-}
+        </main>
+    );
+};
 
-export default WipeApp
+export default WipeApp;

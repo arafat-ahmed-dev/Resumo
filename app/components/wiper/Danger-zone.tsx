@@ -1,147 +1,127 @@
 "use client"
 
-import {useState} from "react"
+import {useState} from "react";
+import {AlertTriangle, Loader2, Trash2} from "lucide-react";
 
 interface DangerZoneProps {
-    files: FSItem[]
-    formatFileSize: (bytes: number) => string
-    onWipeAll: () => void
-    isWiping: boolean
+    files: FSItem[];
+    formatFileSize: (bytes: number) => string;
+    onWipeAll: () => void;
+    isWiping: boolean;
 }
 
 const DangerZone = ({files, formatFileSize, onWipeAll, isWiping}: DangerZoneProps) => {
-    const [showWipeConfirmation, setShowWipeConfirmation] = useState(false)
-    const [wipeConfirmText, setWipeConfirmText] = useState("")
+    const [showWipeConfirmation, setShowWipeConfirmation] = useState(false);
+    const [wipeConfirmText, setWipeConfirmText] = useState("");
 
-    const getTotalSize = (): number => {
-        return files.reduce((total, file) => total + (file.size || 0), 0)
-    }
+    const totalSize = files.reduce((total, file) => total + (file.size || 0), 0);
 
     const handleWipeConfirm = () => {
         if (wipeConfirmText === "DELETE ALL MY DATA") {
-            onWipeAll()
-            setShowWipeConfirmation(false)
-            setWipeConfirmText("")
+            onWipeAll();
+            setShowWipeConfirmation(false);
+            setWipeConfirmText("");
         }
-    }
+    };
 
     return (
         <>
-            {/* Danger Zone - Enhanced mobile layout */}
-            <div className="bg-slate-800 border-2 border-red-800 rounded-2xl shadow-2xl p-4 sm:p-6">
-                <div className="flex items-center gap-2 sm:gap-3 mb-4">
-                    <svg className="w-5 h-5 text-red-400" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-                        <path
-                            strokeLinecap="round"
-                            strokeLinejoin="round"
-                            strokeWidth={2}
-                            d="M12 9v2m0 4h.01m-6.938 4h13.856c1.54 0 2.502-1.667 1.732-2.5L13.732 4c-.77-.833-1.732-.833-2.464 0L4.35 16.5c-.77.833.192 2.5 1.732 2.5z"
-                        />
-                    </svg>
-                    <h2 className="text-lg sm:text-xl font-semibold text-red-300">Danger Zone</h2>
-                </div>
-
-                <div className="bg-red-900/30 border border-red-800 rounded-xl p-3 sm:p-4 mb-4 sm:mb-6">
-                    <p className="text-red-300 font-medium mb-2 text-sm sm:text-base">⚠️ This action cannot be
-                        undone</p>
-                    <p className="text-red-400 text-xs sm:text-sm">
-                        This will permanently delete all your files ({formatFileSize(getTotalSize())}), clear your
-                        key-value
-                        storage, and remove all version history. Make sure you have backed up any important data before
-                        proceeding.
-                    </p>
-                </div>
-
-                <button
-                    onClick={() => setShowWipeConfirmation(true)}
-                    disabled={isWiping || files.length === 0}
-                    className="w-full sm:w-auto bg-red-600 hover:bg-red-700 disabled:bg-red-500 text-white px-4 sm:px-6 py-2 sm:py-3 rounded-lg font-medium transition-colors flex items-center justify-center gap-2 text-sm sm:text-base"
-                >
-                    {isWiping ? (
-                        <>
-                            <div
-                                className="w-4 h-4 border-2 border-white border-t-transparent rounded-full animate-spin"></div>
-                            Wiping Data...
-                        </>
-                    ) : (
-                        <>
-                            <svg className="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-                                <path
-                                    strokeLinecap="round"
-                                    strokeLinejoin="round"
-                                    strokeWidth={2}
-                                    d="M19 7l-.867 12.142A2 2 0 0116.138 21H7.862a2 2 0 01-1.995-1.858L5 7m5 4v6m4-6v6m1-10V4a1 1 0 00-1-1h-4a1 1 0 00-1 1v3M4 7h16"
-                                />
-                            </svg>
-                            Wipe All Data
-                        </>
-                    )}
-                </button>
-            </div>
-
-            {/* Wipe Confirmation Modal - Enhanced mobile layout */}
-            {showWipeConfirmation && (
-                <div className="fixed inset-0 bg-black/50 backdrop-blur-sm flex items-center justify-center p-4 z-50">
-                    <div
-                        className="bg-slate-800 border border-slate-700 rounded-2xl shadow-2xl p-4 sm:p-6 w-full max-w-md mx-4">
-                        <div className="flex items-center gap-3 mb-4">
-                            <div
-                                className="w-10 h-10 sm:w-12 sm:h-12 bg-red-600 rounded-full flex items-center justify-center flex-shrink-0">
-                                <svg className="w-5 h-5 sm:w-6 sm:h-6 text-white" fill="none" stroke="currentColor"
-                                     viewBox="0 0 24 24">
-                                    <path
-                                        strokeLinecap="round"
-                                        strokeLinejoin="round"
-                                        strokeWidth={2}
-                                        d="M12 9v2m0 4h.01m-6.938 4h13.856c1.54 0 2.502-1.667 1.732-2.5L13.732 4c-.77-.833-1.732-.833-2.464 0L4.35 16.5c-.77.833.192 2.5 1.732 2.5z"
-                                    />
-                                </svg>
+            <div className="bg-white/95 backdrop-blur-md border border-rose-200 rounded-2xl shadow-xs p-5 sm:p-6">
+                <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-4">
+                    <div className="space-y-2">
+                        <div className="flex items-center gap-2.5">
+                            <div className="w-9 h-9 rounded-xl bg-rose-50 text-rose-600 flex items-center justify-center flex-shrink-0">
+                                <AlertTriangle className="w-5 h-5"/>
                             </div>
                             <div>
-                                <h3 className="text-lg sm:text-xl font-bold text-red-300">Confirm Data Wipe</h3>
-                                <p className="text-red-400 text-sm">This action is irreversible</p>
+                                <h3 className="text-lg font-bold text-gray-900">Danger Zone</h3>
+                                <p className="text-xs text-rose-600 font-medium">Irreversible workspace reset</p>
                             </div>
                         </div>
 
-                        <div className="bg-red-900/30 border border-red-800 rounded-lg p-3 sm:p-4 mb-4">
-                            <p className="text-red-300 text-sm sm:text-base mb-2">You are about to permanently
-                                delete:</p>
-                            <ul className="text-red-400 text-xs sm:text-sm space-y-1">
+                        <p className="text-sm text-dark-200 max-w-2xl">
+                            Permanently delete all <strong>{files.length}</strong> cloud{" "}
+                            {files.length === 1 ? "item" : "items"} ({formatFileSize(totalSize)}), flush key-value
+                            resume records, and clear version history.
+                        </p>
+                    </div>
+
+                    <button
+                        type="button"
+                        onClick={() => setShowWipeConfirmation(true)}
+                        disabled={isWiping || files.length === 0}
+                        className="w-full sm:w-auto inline-flex items-center justify-center gap-2 rounded-full bg-rose-600 hover:bg-rose-700 disabled:bg-rose-300 disabled:cursor-not-allowed text-white px-5 py-2.5 text-sm font-semibold transition-colors shadow-xs cursor-pointer flex-shrink-0"
+                    >
+                        {isWiping ? (
+                            <>
+                                <Loader2 className="w-4 h-4 animate-spin"/>
+                                Wiping Data...
+                            </>
+                        ) : (
+                            <>
+                                <Trash2 className="w-4 h-4"/>
+                                Wipe All Data
+                            </>
+                        )}
+                    </button>
+                </div>
+            </div>
+
+            {/* Wipe Confirmation Modal */}
+            {showWipeConfirmation && (
+                <div className="fixed inset-0 bg-slate-900/35 backdrop-blur-xs flex items-center justify-center p-4 z-50">
+                    <div className="bg-white border border-rose-100 rounded-2xl shadow-2xl p-6 w-full max-w-md">
+                        <div className="flex items-center gap-3 mb-4">
+                            <div className="w-11 h-11 bg-rose-100 text-rose-600 rounded-2xl flex items-center justify-center flex-shrink-0">
+                                <AlertTriangle className="w-6 h-6"/>
+                            </div>
+                            <div>
+                                <h3 className="text-lg font-bold text-gray-900">Confirm Full Data Wipe</h3>
+                                <p className="text-rose-600 text-sm">This action cannot be undone</p>
+                            </div>
+                        </div>
+
+                        <div className="bg-rose-50/80 border border-rose-200 rounded-xl p-4 mb-4">
+                            <p className="text-rose-900 text-sm font-medium mb-2">
+                                You are about to permanently delete:
+                            </p>
+                            <ul className="text-rose-700 text-xs sm:text-sm space-y-1">
                                 <li>• {files.length} files and folders</li>
-                                <li>• {formatFileSize(getTotalSize())} of storage</li>
-                                <li>• All version history</li>
-                                <li>• All key-value data</li>
-                                <li>• All sharing permissions</li>
+                                <li>• {formatFileSize(totalSize)} of cloud storage</li>
+                                <li>• All resume analysis key-value records</li>
+                                <li>• All file versions and sharing permissions</li>
                             </ul>
                         </div>
 
-                        <div className="mb-4">
-                            <label className="block text-slate-300 text-sm font-medium mb-2">
-                                Type <span className="font-bold text-red-400">"DELETE ALL MY DATA"</span> to confirm:
+                        <div className="mb-5">
+                            <label className="block text-dark-200 text-sm font-medium mb-2">
+                                Type <span className="font-bold text-rose-600">DELETE ALL MY DATA</span> to confirm:
                             </label>
                             <input
                                 type="text"
                                 value={wipeConfirmText}
                                 onChange={(e) => setWipeConfirmText(e.target.value)}
-                                className="w-full px-3 py-2 bg-slate-700 border border-slate-600 text-slate-100 rounded-lg focus:ring-2 focus:ring-red-500 focus:border-transparent text-sm sm:text-base"
+                                className="!w-full !py-2.5 !px-3.5 !rounded-xl !shadow-none bg-slate-50 border border-gray-300 text-gray-900 focus:border-rose-500 focus:ring-2 focus:ring-rose-100 text-sm"
                                 placeholder="DELETE ALL MY DATA"
                             />
                         </div>
 
-                        <div className="flex flex-col sm:flex-row gap-2 sm:gap-3">
+                        <div className="flex flex-col-reverse sm:flex-row gap-2.5">
                             <button
+                                type="button"
                                 onClick={() => {
-                                    setShowWipeConfirmation(false)
-                                    setWipeConfirmText("")
+                                    setShowWipeConfirmation(false);
+                                    setWipeConfirmText("");
                                 }}
-                                className="flex-1 px-4 py-2 bg-slate-700 hover:bg-slate-600 text-slate-300 rounded-lg transition-colors text-sm sm:text-base"
+                                className="flex-1 px-4 py-2.5 bg-gray-100 hover:bg-gray-200 text-gray-700 rounded-xl transition-colors text-sm font-medium cursor-pointer"
                             >
                                 Cancel
                             </button>
                             <button
+                                type="button"
                                 onClick={handleWipeConfirm}
                                 disabled={wipeConfirmText !== "DELETE ALL MY DATA"}
-                                className="flex-1 px-4 py-2 bg-red-600 hover:bg-red-700 disabled:bg-red-500 text-white rounded-lg transition-colors font-medium text-sm sm:text-base"
+                                className="flex-1 px-4 py-2.5 bg-rose-600 hover:bg-rose-700 disabled:bg-rose-300 disabled:cursor-not-allowed text-white rounded-xl transition-colors font-semibold text-sm cursor-pointer"
                             >
                                 Wipe All Data
                             </button>
@@ -150,7 +130,7 @@ const DangerZone = ({files, formatFileSize, onWipeAll, isWiping}: DangerZoneProp
                 </div>
             )}
         </>
-    )
-}
+    );
+};
 
-export default DangerZone
+export default DangerZone;

@@ -3,105 +3,172 @@ import Navbar from "~/components/Navbar";
 import FileUploader from "~/components/FileUploader";
 import {usePuterStore} from "~/lib/puter";
 import {useNavigate} from "react-router";
-import {convertPdfToImage} from "~/lib/pdfToImage";
+import {convertPdfToImage, extractPdfText} from "~/lib/pdfToImage";
 import {prepareInstructions} from "../../constants";
-import {generateUUID} from "~/lib/utils";
+import {generateUUID, parseFeedbackPayload} from "~/lib/utils";
 
 interface HandleAnalyzeProps {
-    companyName: string,
-    jobTitle: string,
-    jobDescription: string,
-    file: File
+    companyName: string;
+    jobTitle: string;
+    jobDescription: string;
+    file: File;
+}
 
+const ANALYSIS_TIMEOUT_MS = 90000;
+
+function withTimeout<T>(promise: Promise<T>, ms: number, message: string): Promise<T> {
+    return new Promise((resolve, reject) => {
+        const timer = setTimeout(() => reject(new Error(message)), ms);
+        promise
+            .then((val) => {
+                clearTimeout(timer);
+                resolve(val);
+            })
+            .catch((err) => {
+                clearTimeout(timer);
+                reject(err);
+            });
+    });
 }
 
 const Upload = () => {
-    const {auth, fs, ai, kv} = usePuterStore();
+    const {auth, isLoading, fs, ai, kv} = usePuterStore();
     const navigate = useNavigate();
-    const [isProccessing, setIsProccessing] = useState(false);
+    const [isProcessing, setIsProcessing] = useState(false);
     const [statusText, setStatusText] = useState("");
+    const [errorMessage, setErrorMessage] = useState("");
     const [file, setFile] = useState<File | null>(null);
 
     useEffect(() => {
-        if (!auth.isAuthenticated) navigate('/auth?next=/');
-    }, [auth.isAuthenticated])
-
-    const handleFileSelect = (file: File | null) => setFile(file);
-    const handleAnalyze = async ({companyName, jobTitle, jobDescription, file}: HandleAnalyzeProps) => {
-        setIsProccessing(true);
-        setStatusText("Uploading file...");
-        const uploadedFile = await fs.upload([file]);
-        if (!uploadedFile) return setStatusText("Failed to upload file.");
-
-        setStatusText("Converting to image...");
-        const imageFile = await convertPdfToImage(file);
-        if (!imageFile) return setStatusText("Failed to convert pdf to image.");
-
-        setStatusText("Uploading the image...");
-        console.log(imageFile)
-        // @ts-ignore
-        const uploadedImage = await fs.upload([imageFile.file]);
-
-        if (!uploadedImage) return setStatusText("Failed to upload image.");
-
-        setStatusText("Preparing data...");
-        const uuid = generateUUID();
-        const data = {
-            id: uuid,
-            resumePath: uploadedFile.path,
-            imagePath: uploadedImage.path,
-            companyName: companyName,
-            jobTitle: jobTitle,
-            jobDescription: jobDescription,
-            feedback: ""
+        if (!isLoading && !auth.isAuthenticated) {
+            navigate('/auth?next=/upload');
         }
-        await kv.set(`resume:${uuid}`, JSON.stringify(data));
-        setStatusText("Analyzing....");
+    }, [isLoading, auth.isAuthenticated, navigate]);
 
-        const feedback = await ai.feedback(
-            uploadedFile.path,
-            prepareInstructions({jobTitle, jobDescription})
-        )
-        console.log(feedback)
-        if (!feedback) return setStatusText("Failed to get feedback.");
-        const feedbackText = typeof feedback.message.content === "string"
-            ? feedback.message.content
-            : feedback.message.content[0];
+    const handleFileSelect = (selectedFile: File | null) => {
+        setFile(selectedFile);
+        if (selectedFile) setErrorMessage("");
+    };
 
-        data.feedback = JSON.stringify(feedbackText);
-        await kv.set(`resume:${uuid}`, JSON.stringify(data));
-        setStatusText("Analysis completed , redirecting...");
-        console.log(data);
-        navigate(`/resume/${uuid}`, {state: {secret: jobTitle}});
-    }
+    const handleAnalyze = async ({companyName, jobTitle, jobDescription, file}: HandleAnalyzeProps) => {
+        setIsProcessing(true);
+        setErrorMessage("");
+
+        try {
+            setStatusText("Uploading resume and generating preview...");
+            const [uploadedFile, imageResult, resumeText] = await Promise.all([
+                fs.upload([file]),
+                convertPdfToImage(file),
+                extractPdfText(file),
+            ]);
+
+            if (!uploadedFile) {
+                throw new Error("Failed to upload your PDF resume. Please try again.");
+            }
+            if (!imageResult.file) {
+                throw new Error(imageResult.error || "Failed to convert your PDF to a preview image.");
+            }
+
+            if (imageResult.imageUrl) {
+                URL.revokeObjectURL(imageResult.imageUrl);
+            }
+
+            setStatusText("Saving preview image...");
+            const uploadedImage = await fs.upload([imageResult.file]);
+            if (!uploadedImage) {
+                throw new Error("Failed to upload resume preview image.");
+            }
+
+            setStatusText("Analyzing resume with AI...");
+            const feedbackResponse = await withTimeout(
+                ai.feedback(
+                    uploadedFile.path,
+                    prepareInstructions({jobTitle, jobDescription}),
+                    resumeText
+                ),
+                ANALYSIS_TIMEOUT_MS,
+                "AI analysis timed out after 90 seconds. Please try again."
+            );
+
+            if (!feedbackResponse) {
+                throw new Error("AI did not return a response. Please try again.");
+            }
+
+            const parsedFeedback = parseFeedbackPayload(feedbackResponse.message?.content);
+            if (!parsedFeedback) {
+                throw new Error("AI returned an unexpected format. Please try analyzing again.");
+            }
+
+            setStatusText("Saving results...");
+            const uuid = generateUUID();
+            const data: Resume = {
+                id: uuid,
+                resumePath: uploadedFile.path,
+                imagePath: uploadedImage.path,
+                companyName: companyName.trim(),
+                jobTitle: jobTitle.trim(),
+                jobDescription: jobDescription.trim(),
+                feedback: parsedFeedback,
+            };
+
+            const saved = await kv.set(`resume:${uuid}`, JSON.stringify(data));
+            if (saved === false) {
+                throw new Error("Failed to save your analysis results.");
+            }
+
+            setStatusText("Analysis complete! Redirecting...");
+            navigate(`/resume/${uuid}`, {state: {secret: jobTitle.trim()}});
+        } catch (err) {
+            const rawErr = err as { error?: { message?: string }; message?: string } | null;
+            const msg =
+                err instanceof Error
+                    ? err.message
+                    : rawErr?.error?.message ||
+                      rawErr?.message ||
+                      "Something went wrong while analyzing your resume.";
+            console.error("Resume analysis failed:", err);
+            setErrorMessage(msg);
+            setIsProcessing(false);
+            setStatusText("");
+        }
+    };
+
     const handleSubmit = (e: React.FormEvent<HTMLFormElement>) => {
         e.preventDefault();
-        const form = e.currentTarget.closest("form");
-        if (!form) return;
-        const formData = new FormData(form);
-        const companyName = formData.get("company-name") as string;
-        const jobTitle = formData.get("job-title") as string;
-        const jobDescription = formData.get("job-description") as string;
+        if (!file) {
+            setErrorMessage("Please upload a PDF resume before analyzing.");
+            return;
+        }
+        const formData = new FormData(e.currentTarget);
+        const companyName = (formData.get("company-name") as string) || "";
+        const jobTitle = (formData.get("job-title") as string) || "";
+        const jobDescription = (formData.get("job-description") as string) || "";
 
-        if (!file) return;
-        handleAnalyze({companyName, jobTitle, jobDescription, file})
-    }
+        handleAnalyze({companyName, jobTitle, jobDescription, file});
+    };
 
     return (
-        <main className={"bg-[url('/images/bg-main.svg')] bg-cover"}>
+        <main className="bg-[url('/images/bg-main.svg')] bg-cover">
             <Navbar/>
             <section className="main-section">
                 <div className="page-heading px-5 py-8">
                     <h1>Smart Feedback For Your Job</h1>
-                    {isProccessing ? (
-                        <>
+                    {isProcessing ? (
+                        <div className="flex flex-col items-center gap-4 w-full">
                             <h2>{statusText}</h2>
-                            <img src="/images/resume-scan.gif" className="w-full" alt={statusText}/>
-                        </>
+                            <img src="/images/resume-scan.gif" className="w-full max-w-md rounded-2xl" alt={statusText}/>
+                        </div>
                     ) : (
                         <h2>Drop your Resume for an ATS score and improvement tips</h2>
                     )}
-                    {!isProccessing && (
+
+                    {errorMessage && !isProcessing && (
+                        <div className="w-full rounded-2xl bg-badge-red border border-rose-200 px-5 py-4 text-left text-badge-red-text text-sm font-medium">
+                            {errorMessage}
+                        </div>
+                    )}
+
+                    {!isProcessing && (
                         <form id="upload-form" onSubmit={handleSubmit} className="flex flex-col gap-4 mt-8">
                             <div className="form-div">
                                 <label htmlFor="company-name">
@@ -137,6 +204,6 @@ const Upload = () => {
             </section>
         </main>
     );
-}
+};
 
 export default Upload;

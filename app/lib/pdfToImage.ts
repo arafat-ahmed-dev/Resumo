@@ -35,7 +35,7 @@ export async function convertPdfToImage(
         const pdf = await lib.getDocument({data: arrayBuffer}).promise;
         const page = await pdf.getPage(1);
 
-        const viewport = page.getViewport({scale: 4});
+        const viewport = page.getViewport({scale: 2});
         const canvas = document.createElement("canvas");
         const context = canvas.getContext("2d");
 
@@ -55,8 +55,8 @@ export async function convertPdfToImage(
                     if (blob) {
                         // Create a File from the blob with the same name as the pdf
                         const originalName = file.name.replace(/\.pdf$/i, "");
-                        const imageFile = new File([blob], `${originalName}.png`, {
-                            type: "image/png",
+                        const imageFile = new File([blob], `${originalName}.jpg`, {
+                            type: "image/jpeg",
                         });
 
                         resolve({
@@ -71,9 +71,9 @@ export async function convertPdfToImage(
                         });
                     }
                 },
-                "image/png",
-                1.0
-            ); // Set quality to maximum (1.0)
+                "image/jpeg",
+                0.9
+            );
         });
     } catch (err) {
         return {
@@ -81,5 +81,28 @@ export async function convertPdfToImage(
             file: null,
             error: `Failed to convert PDF: ${err}`,
         };
+    }
+}
+
+export async function extractPdfText(file: File): Promise<string> {
+    try {
+        const lib = await loadPdfJs();
+        const arrayBuffer = await file.arrayBuffer();
+        const pdf = await lib.getDocument({data: arrayBuffer}).promise;
+        const pagesText: string[] = [];
+
+        for (let pageNum = 1; pageNum <= pdf.numPages; pageNum++) {
+            const page = await pdf.getPage(pageNum);
+            const textContent = await page.getTextContent();
+            const pageText = textContent.items
+                .map((item: any) => ("str" in item ? item.str : ""))
+                .join(" ");
+            pagesText.push(pageText);
+        }
+
+        return pagesText.join("\n\n").trim();
+    } catch (err) {
+        console.error("Failed to extract PDF text:", err);
+        return "";
     }
 }

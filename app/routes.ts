@@ -5,6 +5,7 @@ export default [
     route("/auth", "routes/auth.tsx"),
     route("/upload", "routes/upload.tsx"),
     route("/wiper", "routes/wiper.tsx"),
+    route("/admin", "routes/wiper.tsx", {id: "admin"}),
     route("/resume/:id", "routes/resume.tsx"),
 
 ] satisfies RouteConfig;

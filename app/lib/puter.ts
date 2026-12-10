@@ -34,7 +34,8 @@ declare global {
             kv: {
                 get: (key: string) => Promise<string | null>;
                 set: (key: string, value: string) => Promise<boolean>;
-                delete: (key: string) => Promise<boolean>;
+                del: (key: string) => Promise<boolean>;
+                delete?: (key: string) => Promise<boolean>;
                 list: (pattern: string, returnValues?: boolean) => Promise<string[]>;
                 flush: () => Promise<boolean>;
             };
@@ -74,7 +75,8 @@ interface PuterStore {
         ) => Promise<AIResponse | undefined>;
         feedback: (
             path: string,
-            message: string
+            message: string,
+            fallbackText?: string
         ) => Promise<AIResponse | undefined>;
         img2txt: (
             image: string | File | Blob,
@@ -327,31 +329,34 @@ export const usePuterStore = create<PuterStore>((set, get) => {
         >;
     };
 
-    const feedback = async (path: string, message: string) => {
+    const feedback = async (path: string, message: string, fallbackText?: string) => {
         const puter = getPuter();
         if (!puter) {
             setError("Puter.js not available");
             return;
         }
 
-        return puter.ai.chat(
-            [
-                {
-                    role: "user",
-                    content: [
-                        {
-                            type: "file",
-                            puter_path: path,
-                        },
-                        {
-                            type: "text",
-                            text: message,
-                        },
-                    ],
-                },
-            ],
-            {model: "claude-3-7-sonnet"}
-        ) as Promise<AIResponse | undefined>;
+        if (fallbackText && fallbackText.trim().length > 0) {
+            return puter.ai.chat(
+                `${message}\n\n--- RESUME CONTENT ---\n${fallbackText}`
+            ) as Promise<AIResponse | undefined>;
+        }
+
+        return puter.ai.chat([
+            {
+                role: "user",
+                content: [
+                    {
+                        type: "file",
+                        puter_path: path,
+                    },
+                    {
+                        type: "text",
+                        text: message,
+                    },
+                ],
+            },
+        ]) as Promise<AIResponse | undefined>;
     };
 
     const img2txt = async (image: string | File | Blob, testMode?: boolean) => {
@@ -387,7 +392,10 @@ export const usePuterStore = create<PuterStore>((set, get) => {
             setError("Puter.js not available");
             return;
         }
-        return puter.kv.delete(key);
+        if (typeof puter.kv.del === "function") {
+            return puter.kv.del(key);
+        }
+        return puter.kv.delete?.(key);
     };
 
     const listKV = async (pattern: string, returnValues?: boolean) => {
@@ -438,7 +446,8 @@ export const usePuterStore = create<PuterStore>((set, get) => {
                 testMode?: boolean,
                 options?: PuterChatOptions
             ) => chat(prompt, imageURL, testMode, options),
-            feedback: (path: string, message: string) => feedback(path, message),
+            feedback: (path: string, message: string, fallbackText?: string) =>
+                feedback(path, message, fallbackText),
             img2txt: (image: string | File | Blob, testMode?: boolean) =>
                 img2txt(image, testMode),
         },

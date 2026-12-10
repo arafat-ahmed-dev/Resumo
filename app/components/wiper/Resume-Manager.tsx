@@ -1,6 +1,6 @@
 "use client"
 
-import {useMemo, useState} from "react";
+import {useEffect, useMemo, useState} from "react";
 import {Link} from "react-router";
 import {ExternalLink, FileCheck2, Search, Trash2, X} from "lucide-react";
 import {Input} from "~/components/ui/input";
@@ -24,6 +24,14 @@ const ResumeManager = ({
 }: ResumeManagerProps) => {
     const [searchTerm, setSearchTerm] = useState("");
     const [selectedIds, setSelectedIds] = useState<Set<string>>(new Set());
+
+    useEffect(() => {
+        const validKeys = new Set(resumes.map((resume) => resume.kvKey || resume.id));
+        setSelectedIds((prev) => {
+            const next = new Set([...prev].filter((key) => validKeys.has(key)));
+            return next.size === prev.size ? prev : next;
+        });
+    }, [resumes]);
 
     const filteredResumes = useMemo(() => {
         const query = searchTerm.trim().toLowerCase();

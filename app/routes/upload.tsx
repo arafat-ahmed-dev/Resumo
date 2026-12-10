@@ -38,6 +38,8 @@ const Upload = () => {
     const [statusText, setStatusText] = useState("");
     const [errorMessage, setErrorMessage] = useState("");
     const [file, setFile] = useState<File | null>(null);
+    const [cleanupPaths, setCleanupPaths] = useState<string[]>([]);
+    const [isCleaningUp, setIsCleaningUp] = useState(false);
 
     useEffect(() => {
         if (!isLoading && !auth.isAuthenticated) {
@@ -50,15 +52,38 @@ const Upload = () => {
         if (selectedFile) setErrorMessage("");
     };
 
+    const handleRetryCleanup = async () => {
+        setIsCleaningUp(true);
+        const results = await Promise.allSettled(cleanupPaths.map((path) => fs.delete(path)));
+        const failedPaths = results.flatMap((result, index) =>
+            result.status === "fulfilled" && result.value === true ? [] : [cleanupPaths[index]]
+        );
+        setCleanupPaths(failedPaths);
+        setIsCleaningUp(false);
+    };
+
     const handleAnalyze = async ({companyName, jobTitle, jobDescription, file}: HandleAnalyzeProps) => {
         setIsProcessing(true);
         setErrorMessage("");
+        let uploadedPdfPath: string | null = null;
+        let uploadedImagePath: string | null = null;
+        let pdfUploadPromise: Promise<FSItem | undefined> | null = null;
+        let imageConversionPromise: Promise<Awaited<ReturnType<typeof convertPdfToImage>>> | null = null;
+        let previewObjectUrl = "";
 
         try {
             setStatusText("Uploading resume and generating preview...");
+            pdfUploadPromise = fs.upload([file]).then((res) => {
+                if (res?.path) uploadedPdfPath = res.path;
+                return res;
+            });
+            imageConversionPromise = convertPdfToImage(file).then((result) => {
+                previewObjectUrl = result.imageUrl;
+                return result;
+            });
             const [uploadedFile, imageResult, resumeText] = await Promise.all([
-                fs.upload([file]),
-                convertPdfToImage(file),
+                pdfUploadPromise,
+                imageConversionPromise,
                 extractPdfText(file),
             ]);
 
@@ -69,12 +94,14 @@ const Upload = () => {
                 throw new Error(imageResult.error || "Failed to convert your PDF to a preview image.");
             }
 
-            if (imageResult.imageUrl) {
-                URL.revokeObjectURL(imageResult.imageUrl);
+            if (previewObjectUrl) {
+                URL.revokeObjectURL(previewObjectUrl);
+                previewObjectUrl = "";
             }
 
             setStatusText("Saving preview image...");
             const uploadedImage = await fs.upload([imageResult.file]);
+            if (uploadedImage?.path) uploadedImagePath = uploadedImage.path;
             if (!uploadedImage) {
                 throw new Error("Failed to upload resume preview image.");
             }
@@ -119,6 +146,29 @@ const Upload = () => {
             setStatusText("Analysis complete! Redirecting...");
             navigate(`/resume/${uuid}`, {state: {secret: jobTitle.trim()}});
         } catch (err) {
+            await Promise.allSettled(
+                [pdfUploadPromise, imageConversionPromise].filter(
+                    (promise): promise is NonNullable<typeof promise> => promise !== null
+                )
+            );
+            if (previewObjectUrl) {
+                URL.revokeObjectURL(previewObjectUrl);
+                previewObjectUrl = "";
+            }
+            const pathsToClean = [uploadedPdfPath, uploadedImagePath].filter(
+                (p): p is string => Boolean(p)
+            );
+            if (pathsToClean.length > 0) {
+                const cleanupResults = await Promise.allSettled(pathsToClean.map((path) => fs.delete(path)));
+                const failedPaths = cleanupResults.flatMap((result, index) =>
+                    result.status === "fulfilled" && result.value === true ? [] : [pathsToClean[index]]
+                );
+                if (failedPaths.length > 0) {
+                    console.error("Failed to clean up uploaded files:", failedPaths);
+                    setCleanupPaths((previous) => [...new Set([...previous, ...failedPaths])]);
+                }
+            }
+
             const rawErr = err as { error?: { message?: string }; message?: string } | null;
             const msg =
                 err instanceof Error
@@ -162,44 +212,56 @@ const Upload = () => {
                         <h2>Drop your Resume for an ATS score and improvement tips</h2>
                     )}
 
-                    {errorMessage && !isProcessing && (
+                    {(errorMessage || cleanupPaths.length > 0) && !isProcessing && (
                         <div className="w-full rounded-2xl bg-badge-red border border-rose-200 px-5 py-4 text-left text-badge-red-text text-sm font-medium">
-                            {errorMessage}
+                            <p>{errorMessage || "Some temporary uploads could not be removed."}</p>
+                            {cleanupPaths.length > 0 && (
+                                <button
+                                    type="button"
+                                    onClick={handleRetryCleanup}
+                                    disabled={isCleaningUp}
+                                    className="block mt-3 underline disabled:opacity-60"
+                                >
+                                    {isCleaningUp ? "Retrying file cleanup..." : `Retry cleanup (${cleanupPaths.length})`}
+                                </button>
+                            )}
                         </div>
                     )}
 
-                    {!isProcessing && (
-                        <form id="upload-form" onSubmit={handleSubmit} className="flex flex-col gap-4 mt-8">
-                            <div className="form-div">
-                                <label htmlFor="company-name">
-                                    Company Name
-                                </label>
-                                <input id="company-name" type="text" name="company-name"
-                                       placeholder="Company Name"/>
-                            </div>
-                            <div className="form-div">
-                                <label htmlFor="job-title">
-                                    Job Title
-                                </label>
-                                <input id="job-title" type="text" name="job-title"
-                                       placeholder="Job Title"/>
-                            </div>
-                            <div className="form-div">
-                                <label htmlFor="job-description">
-                                    Job Description
-                                </label>
-                                <textarea id="job-description" rows={5} name="job-description"
-                                          placeholder="Job Description"/>
-                            </div>
-                            <div className="form-div">
-                                <label htmlFor="uploaderr">
-                                    Uploader
-                                </label>
-                                <FileUploader onFileSelect={handleFileSelect}/>
-                            </div>
-                            <button type="submit" className="primary-button">Analyze Resume</button>
-                        </form>
-                    )}
+                    <form
+                        id="upload-form"
+                        onSubmit={handleSubmit}
+                        className={isProcessing ? "hidden" : "flex flex-col gap-4 mt-8"}
+                    >
+                        <div className="form-div">
+                            <label htmlFor="company-name">
+                                Company Name
+                            </label>
+                            <input id="company-name" type="text" name="company-name"
+                                   placeholder="Company Name"/>
+                        </div>
+                        <div className="form-div">
+                            <label htmlFor="job-title">
+                                Job Title
+                            </label>
+                            <input id="job-title" type="text" name="job-title"
+                                   placeholder="Job Title"/>
+                        </div>
+                        <div className="form-div">
+                            <label htmlFor="job-description">
+                                Job Description
+                            </label>
+                            <textarea id="job-description" rows={5} name="job-description"
+                                      placeholder="Job Description"/>
+                        </div>
+                        <div className="form-div">
+                            <label htmlFor="uploaderr">
+                                Uploader
+                            </label>
+                            <FileUploader onFileSelect={handleFileSelect}/>
+                        </div>
+                        <button type="submit" className="primary-button">Analyze Resume</button>
+                    </form>
                 </div>
             </section>
         </main>

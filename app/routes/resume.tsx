@@ -140,10 +140,10 @@ const Resume = () => {
             ) : (
                 <div className="flex flex-row w-full max-lg:flex-col-reverse">
                     <section
-                        className="feedback-section bg-[url('/images/bg-small.svg')] bg-cover h-screen sticky top-0 self-start flex items-center justify-center"
+                        className="feedback-section bg-[url('/images/bg-small.svg')] bg-cover h-screen sticky top-0 self-start flex flex-col gap-4 items-center justify-center"
                     >
                         {imageUrl && (
-                            <div className="animate-in fade-in duration-1000 gradient-border max-sm:m-0 h-[90%] max-w-xl:h-fit w-fit">
+                            <div className="animate-in fade-in duration-1000 gradient-border max-sm:m-0 h-[85%] max-w-xl:h-fit w-fit">
                                 {resumeUrl ? (
                                     <a href={resumeUrl} target="_blank" rel="noreferrer noopener">
                                         <img src={imageUrl} alt="resume" className="size-full object-contain rounded-2xl"/>
@@ -152,6 +152,16 @@ const Resume = () => {
                                     <img src={imageUrl} alt="resume" className="size-full object-contain rounded-2xl"/>
                                 )}
                             </div>
+                        )}
+                        {resumeUrl && (
+                            <a
+                                href={resumeUrl}
+                                target="_blank"
+                                rel="noreferrer noopener"
+                                className="primary-button w-fit px-6 py-2.5 text-sm font-semibold"
+                            >
+                                Open PDF
+                            </a>
                         )}
                     </section>
 

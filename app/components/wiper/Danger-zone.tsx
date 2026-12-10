@@ -5,12 +5,13 @@ import {AlertTriangle, Loader2, Trash2} from "lucide-react";
 
 interface DangerZoneProps {
     files: FSItem[];
+    hasResumes: boolean;
     formatFileSize: (bytes: number) => string;
     onWipeAll: () => void;
     isWiping: boolean;
 }
 
-const DangerZone = ({files, formatFileSize, onWipeAll, isWiping}: DangerZoneProps) => {
+const DangerZone = ({files, hasResumes, formatFileSize, onWipeAll, isWiping}: DangerZoneProps) => {
     const [showWipeConfirmation, setShowWipeConfirmation] = useState(false);
     const [wipeConfirmText, setWipeConfirmText] = useState("");
 
@@ -49,7 +50,7 @@ const DangerZone = ({files, formatFileSize, onWipeAll, isWiping}: DangerZoneProp
                     <button
                         type="button"
                         onClick={() => setShowWipeConfirmation(true)}
-                        disabled={isWiping || files.length === 0}
+                        disabled={isWiping || (files.length === 0 && !hasResumes)}
                         className="w-full sm:w-auto inline-flex items-center justify-center gap-2 rounded-full bg-rose-600 hover:bg-rose-700 disabled:bg-rose-300 disabled:cursor-not-allowed text-white px-5 py-2.5 text-sm font-semibold transition-colors shadow-xs cursor-pointer flex-shrink-0"
                     >
                         {isWiping ? (

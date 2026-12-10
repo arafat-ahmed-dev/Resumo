@@ -85,10 +85,12 @@ export async function convertPdfToImage(
 }
 
 export async function extractPdfText(file: File): Promise<string> {
+    let loadingTask: any = null;
     try {
         const lib = await loadPdfJs();
         const arrayBuffer = await file.arrayBuffer();
-        const pdf = await lib.getDocument({data: arrayBuffer}).promise;
+        loadingTask = lib.getDocument({data: arrayBuffer});
+        const pdf = await loadingTask.promise;
         const pagesText: string[] = [];
 
         for (let pageNum = 1; pageNum <= pdf.numPages; pageNum++) {
@@ -104,5 +106,9 @@ export async function extractPdfText(file: File): Promise<string> {
     } catch (err) {
         console.error("Failed to extract PDF text:", err);
         return "";
+    } finally {
+        if (loadingTask) {
+            await loadingTask.destroy().catch(() => {});
+        }
     }
 }

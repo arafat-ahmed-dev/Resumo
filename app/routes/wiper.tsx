@@ -1,6 +1,6 @@
 "use client"
 
-import {useCallback, useEffect, useState} from "react";
+import {useCallback, useEffect, useRef, useState} from "react";
 import {useNavigate} from "react-router";
 import {
     AlertTriangle,
@@ -48,6 +48,9 @@ const WipeApp = () => {
     const [previewFile, setPreviewFile] = useState<FSItem | null>(null);
     const [previewImageUrl, setPreviewImageUrl] = useState<string | null>(null);
     const [isPreviewLoading, setIsPreviewLoading] = useState(false);
+    const previewRequestIdRef = useRef(0);
+    const loadGenerationRef = useRef(0);
+    const mutationActiveRef = useRef(false);
 
     const [deleteConfirmation, setDeleteConfirmation] = useState<
         | {type: "single"; file: FSItem}
@@ -91,33 +94,52 @@ const WipeApp = () => {
     };
 
     const loadFiles = useCallback(async () => {
+        if (mutationActiveRef.current) return;
+        const requestId = ++loadGenerationRef.current;
         setIsRefreshing(true);
         try {
             const [rawFilesResult, rawKvResult] = await Promise.all([
                 fs.readDir("./"),
                 kv.list("resume:*", true) as Promise<KVItem[] | undefined>,
             ]);
+            if (loadGenerationRef.current !== requestId) return;
 
             const rawFiles = rawFilesResult || [];
-            const mapped: FSItem[] = rawFiles.map((file, index) => ({
-                id: String(index + 1),
-                uid: file.id || `file_${index + 1}`,
-                name: file.name,
-                path: file.path,
-                is_dir: file.is_dir,
-                parent_id: file.parent_id,
-                parent_uid: file.parent_uid,
-                created: file.created || Date.now(),
-                modified: file.modified || Date.now(),
-                accessed: file.accessed || Date.now(),
-                size: file.size || 0,
-                writable: file.writable ?? true,
-                fileType: getFileType(file.name) || "unknown",
-                shared: file.shared ?? false,
-                version: file.version || 1,
-                permissions: file.permissions || ["read", "write"],
-            }));
+            const mapped: FSItem[] = rawFiles.map((file) => {
+                const persistentId = file.id || file.path;
+                return {
+                    id: persistentId,
+                    uid: file.uid || persistentId,
+                    name: file.name,
+                    path: file.path,
+                    is_dir: file.is_dir,
+                    parent_id: file.parent_id,
+                    parent_uid: file.parent_uid,
+                    created: file.created || Date.now(),
+                    modified: file.modified || Date.now(),
+                    accessed: file.accessed || Date.now(),
+                    size: file.size || 0,
+                    writable: file.writable ?? true,
+                    fileType: getFileType(file.name) || "unknown",
+                    shared: file.shared ?? false,
+                    version: file.version || 1,
+                    permissions: file.permissions || ["read", "write"],
+                };
+            });
             setFiles(mapped);
+            const validIds = new Set(mapped.map((f) => f.id));
+            setSelectedFiles((prev) => {
+                let changed = false;
+                const next = new Set<string>();
+                for (const id of prev) {
+                    if (validIds.has(id)) {
+                        next.add(id);
+                    } else {
+                        changed = true;
+                    }
+                }
+                return changed ? next : prev;
+            });
 
             const parsedResumes: Resume[] = (rawKvResult || [])
                 .map((item): Resume | null => {
@@ -143,10 +165,14 @@ const WipeApp = () => {
                 .filter((item): item is Resume => item !== null);
             setResumes(parsedResumes);
         } catch (err) {
-            console.error("Failed to load admin data:", err);
-            showStatus("error", "Failed to load cloud files. Please try refreshing.");
+            if (loadGenerationRef.current === requestId) {
+                console.error("Failed to load admin data:", err);
+                showStatus("error", "Failed to load cloud files. Please try refreshing.");
+            }
         } finally {
-            setIsRefreshing(false);
+            if (loadGenerationRef.current === requestId) {
+                setIsRefreshing(false);
+            }
         }
     }, [fs, kv, showStatus]);
 
@@ -155,6 +181,12 @@ const WipeApp = () => {
             loadFiles();
         }
     }, [isLoading, auth.isAuthenticated, auth.user?.username, loadFiles]);
+
+    useEffect(() => {
+        return () => {
+            previewRequestIdRef.current += 1;
+        };
+    }, []);
 
     useEffect(() => {
         return () => {
@@ -183,6 +215,7 @@ const WipeApp = () => {
     };
 
     const closePreview = () => {
+        previewRequestIdRef.current += 1;
         if (previewImageUrl) {
             URL.revokeObjectURL(previewImageUrl);
             setPreviewImageUrl(null);
@@ -192,6 +225,7 @@ const WipeApp = () => {
     };
 
     const handlePreview = async (file: FSItem) => {
+        const requestId = ++previewRequestIdRef.current;
         if (previewImageUrl) {
             URL.revokeObjectURL(previewImageUrl);
             setPreviewImageUrl(null);
@@ -202,14 +236,21 @@ const WipeApp = () => {
             setIsPreviewLoading(true);
             try {
                 const blob = await fs.read(file.path);
+                if (previewRequestIdRef.current !== requestId) return;
                 if (blob) {
                     setPreviewImageUrl(URL.createObjectURL(blob));
                 }
             } catch (err) {
-                console.error("Preview load failed:", err);
+                if (previewRequestIdRef.current === requestId) {
+                    console.error("Preview load failed:", err);
+                }
             } finally {
-                setIsPreviewLoading(false);
+                if (previewRequestIdRef.current === requestId) {
+                    setIsPreviewLoading(false);
+                }
             }
+        } else {
+            setIsPreviewLoading(false);
         }
     };
 
@@ -257,64 +298,131 @@ const WipeApp = () => {
         }
     };
 
+    const deleteAssociatedFiles = async (target: Resume): Promise<{deletedPaths: string[]; failedPaths: string[]}> => {
+        const candidatePaths = [target.resumePath, target.imagePath].filter(
+            (path): path is string => Boolean(path)
+        );
+        const results = await Promise.allSettled(candidatePaths.map((path) => fs.delete(path)));
+        const deletedPaths: string[] = [];
+        const failedPaths: string[] = [];
+        results.forEach((result, idx) => {
+            const path = candidatePaths[idx];
+            if (result.status === "fulfilled" && result.value === true) {
+                deletedPaths.push(path);
+            } else {
+                if (result.status === "rejected") {
+                    console.error(`Failed to delete associated file "${path}":`, result.reason);
+                }
+                failedPaths.push(path);
+            }
+        });
+        return {deletedPaths, failedPaths};
+    };
+
+    const beginMutation = () => {
+        mutationActiveRef.current = true;
+        loadGenerationRef.current += 1;
+        setIsRefreshing(false);
+    };
+
+    const removeDeletedFile = (target: FSItem) => {
+        setFiles((prev) => prev.filter((file) => file.id !== target.id));
+        setSelectedFiles((prev) => {
+            const next = new Set(prev);
+            next.delete(target.id);
+            return next;
+        });
+    };
+
     const confirmDelete = async () => {
         if (!deleteConfirmation) return;
 
+        beginMutation();
         setIsDeleting(true);
         try {
             if (deleteConfirmation.type === "single") {
                 const target = deleteConfirmation.file;
-                await fs.delete(target.path);
-                setFiles((prev) => prev.filter((f) => f.id !== target.id));
-                setSelectedFiles((prev) => {
-                    const next = new Set(prev);
-                    next.delete(target.id);
-                    return next;
-                });
+                const deleted = await fs.delete(target.path);
+                if (deleted !== true) {
+                    showStatus("error", `Could not delete "${target.name}". Please try again.`);
+                    return;
+                }
+                removeDeletedFile(target);
                 showStatus("success", `Deleted "${target.name}".`);
             } else if (deleteConfirmation.type === "bulk") {
                 const targets = deleteConfirmation.files;
+                const failedFiles: FSItem[] = [];
                 for (const file of targets) {
-                    await fs.delete(file.path);
+                    try {
+                        const deleted = await fs.delete(file.path);
+                        if (deleted === true) {
+                            removeDeletedFile(file);
+                        } else {
+                            failedFiles.push(file);
+                        }
+                    } catch (err) {
+                        console.error(`Failed to delete "${file.path}":`, err);
+                        failedFiles.push(file);
+                    }
                 }
-                const idsToDelete = new Set(targets.map((f) => f.id));
-                setFiles((prev) => prev.filter((f) => !idsToDelete.has(f.id)));
-                setSelectedFiles(new Set());
-                showStatus("success", `Deleted ${targets.length} selected items.`);
+                if (failedFiles.length > 0) {
+                    showStatus("error", `Deleted ${targets.length - failedFiles.length} of ${targets.length} items. Failed items remain available for retry.`);
+                } else {
+                    showStatus("success", `Deleted ${targets.length} selected items.`);
+                }
             } else if (deleteConfirmation.type === "single-resume") {
                 const target = deleteConfirmation.resume;
                 const key = target.kvKey || `resume:${target.id}`;
-                await kv.delete(key);
-                await Promise.allSettled([
-                    target.resumePath ? fs.delete(target.resumePath) : Promise.resolve(),
-                    target.imagePath ? fs.delete(target.imagePath) : Promise.resolve(),
-                ]);
-                setResumes((prev) => prev.filter((r) => (r.kvKey || r.id) !== key));
-                const deletedPaths = new Set([target.resumePath, target.imagePath].filter(Boolean));
-                if (deletedPaths.size > 0) {
-                    setFiles((prev) => prev.filter((f) => !deletedPaths.has(f.path)));
+                const deleted = await kv.delete(key);
+                if (deleted === false || deleted === undefined) {
+                    showStatus("error", `Could not delete resume record "${target.companyName || target.jobTitle || target.id}" from storage.`);
+                    return;
                 }
-                showStatus("success", `Deleted resume card "${target.companyName || target.jobTitle || target.id}".`);
+                const {deletedPaths, failedPaths} = await deleteAssociatedFiles(target);
+                setResumes((prev) => prev.filter((r) => (r.kvKey || r.id) !== key));
+                if (deletedPaths.length > 0) {
+                    const deletedSet = new Set(deletedPaths);
+                    setFiles((prev) => prev.filter((f) => !deletedSet.has(f.path)));
+                }
+                if (failedPaths.length > 0) {
+                    showStatus("error", `Deleted resume record, but failed to delete ${failedPaths.length} associated file(s). Please retry.`);
+                } else {
+                    showStatus("success", `Deleted resume card "${target.companyName || target.jobTitle || target.id}".`);
+                }
             } else {
                 const targets = deleteConfirmation.resumes;
                 const deletedKeys = new Set<string>();
                 const deletedPaths = new Set<string>();
-                for (const target of targets) {
-                    const key = target.kvKey || `resume:${target.id}`;
-                    await kv.delete(key);
-                    deletedKeys.add(key);
-                    if (target.resumePath) deletedPaths.add(target.resumePath);
-                    if (target.imagePath) deletedPaths.add(target.imagePath);
-                    await Promise.allSettled([
-                        target.resumePath ? fs.delete(target.resumePath) : Promise.resolve(),
-                        target.imagePath ? fs.delete(target.imagePath) : Promise.resolve(),
-                    ]);
+                const failedFilePaths: string[] = [];
+                let kvFailure = false;
+                try {
+                    for (const target of targets) {
+                        const key = target.kvKey || `resume:${target.id}`;
+                        const deleted = await kv.delete(key);
+                        if (deleted === false || deleted === undefined) {
+                            kvFailure = true;
+                            break;
+                        }
+                        deletedKeys.add(key);
+                        const {deletedPaths: itemDeleted, failedPaths: itemFailed} = await deleteAssociatedFiles(target);
+                        itemDeleted.forEach((p) => deletedPaths.add(p));
+                        failedFilePaths.push(...itemFailed);
+                    }
+                } finally {
+                    if (deletedKeys.size > 0) {
+                        setResumes((prev) => prev.filter((r) => !deletedKeys.has(r.kvKey || r.id)));
+                    }
+                    if (deletedPaths.size > 0) {
+                        setFiles((prev) => prev.filter((f) => !deletedPaths.has(f.path)));
+                    }
                 }
-                setResumes((prev) => prev.filter((r) => !deletedKeys.has(r.kvKey || r.id)));
-                if (deletedPaths.size > 0) {
-                    setFiles((prev) => prev.filter((f) => !deletedPaths.has(f.path)));
+                if (kvFailure) {
+                    showStatus("error", `Deleted ${deletedKeys.size} of ${targets.length} resume records before an error occurred. Remaining items are kept for retry.`);
+                } else if (failedFilePaths.length > 0) {
+                    showStatus("error", `Deleted ${deletedKeys.size} resume records, but failed to delete ${failedFilePaths.length} associated file(s). Please retry.`);
+                } else {
+                    showStatus("success", `Deleted ${targets.length} resume review cards.`);
                 }
-                showStatus("success", `Deleted ${targets.length} resume review cards.`);
             }
         } catch (err) {
             console.error("Delete failed:", err);
@@ -322,17 +430,37 @@ const WipeApp = () => {
         } finally {
             setIsDeleting(false);
             setDeleteConfirmation(null);
+            mutationActiveRef.current = false;
         }
     };
 
     const handleWipeAll = async () => {
+        beginMutation();
         setIsWiping(true);
         try {
+            const failedFiles: FSItem[] = [];
             for (const file of files) {
-                await fs.delete(file.path);
+                try {
+                    const deleted = await fs.delete(file.path);
+                    if (deleted === true) {
+                        removeDeletedFile(file);
+                    } else {
+                        failedFiles.push(file);
+                    }
+                } catch (err) {
+                    console.error(`Failed to delete "${file.path}" during workspace wipe:`, err);
+                    failedFiles.push(file);
+                }
             }
-            await kv.flush();
-            setFiles([]);
+            if (failedFiles.length > 0) {
+                showStatus("error", `Could not delete ${failedFiles.length} file(s). They remain available for retry.`);
+                return;
+            }
+            const flushed = await kv.flush();
+            if (flushed !== true) {
+                showStatus("error", "Could not confirm removal of resume records. Please retry the workspace wipe.");
+                return;
+            }
             setResumes([]);
             setSelectedFiles(new Set());
             showStatus("success", "All cloud files and key-value records have been wiped.");
@@ -341,6 +469,7 @@ const WipeApp = () => {
             showStatus("error", "Workspace wipe encountered an error. Please refresh and verify.");
         } finally {
             setIsWiping(false);
+            mutationActiveRef.current = false;
         }
     };
 
@@ -465,6 +594,7 @@ const WipeApp = () => {
 
                 <DangerZone
                     files={files}
+                    hasResumes={resumes.length > 0}
                     formatFileSize={formatFileSize}
                     onWipeAll={handleWipeAll}
                     isWiping={isWiping}

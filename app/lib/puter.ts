@@ -63,7 +63,7 @@ interface PuterStore {
         ) => Promise<File | undefined>;
         read: (path: string) => Promise<Blob | undefined>;
         upload: (file: File[] | Blob[]) => Promise<FSItem | undefined>;
-        delete: (path: string) => Promise<void>;
+        delete: (path: string) => Promise<boolean | undefined>;
         readDir: (path: string) => Promise<FSItem[] | undefined>;
     };
     ai: {
@@ -309,7 +309,8 @@ export const usePuterStore = create<PuterStore>((set, get) => {
             setError("Puter.js not available");
             return;
         }
-        return puter.fs.delete(path);
+        await puter.fs.delete(path);
+        return true;
     };
 
     const chat = async (
@@ -336,11 +337,10 @@ export const usePuterStore = create<PuterStore>((set, get) => {
             return;
         }
 
-        if (fallbackText && fallbackText.trim().length > 0) {
-            return puter.ai.chat(
-                `${message}\n\n--- RESUME CONTENT ---\n${fallbackText}`
-            ) as Promise<AIResponse | undefined>;
-        }
+        const trimmedFallback = fallbackText?.trim();
+        const promptText = trimmedFallback
+            ? `${message}\n\n--- EXTRACTED RESUME TEXT (MAY BE PARTIAL) ---\n${trimmedFallback}`
+            : message;
 
         return puter.ai.chat([
             {
@@ -352,7 +352,7 @@ export const usePuterStore = create<PuterStore>((set, get) => {
                     },
                     {
                         type: "text",
-                        text: message,
+                        text: promptText,
                     },
                 ],
             },

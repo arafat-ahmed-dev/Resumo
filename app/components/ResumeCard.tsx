@@ -124,6 +124,7 @@ const ResumeCard = ({resume, onDelete}: ResumeCardProps) => {
             <Link
                 to={`/resume/${resume.id}`}
                 state={{secret: resume.jobTitle}}
+                aria-label={`View ${resume.jobTitle || "resume"} preview`}
                 className="gradient-border fade-in duration-1000 animate-in block"
             >
                 <div className="relative w-full h-[350px] max-sm:h-[200px]">
